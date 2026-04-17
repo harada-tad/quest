@@ -1,0 +1,1176 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>勇者の伝説</title>
+<style>
+ * { margin: 0; padding: 0; box-sizing: border-box; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent; }
+ html, body { width: 100%; height: 100%; background: #000; overflow: hidden; font-family: "ヒラギノ角ゴ ProN", "Hiragino Kaku Gothic ProN", "メイリオ", Meiryo, sans-serif; }
+ #wrap { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; background: #111; }
+ #game { background: #000; image-rendering: pixelated; box-shadow: 0 0 20px #000; max-width: 100%; max-height: calc(100vh - 220px); }
+ #pad { margin-top: 10px; display: grid; grid-template-columns: 80px 80px 80px 90px; grid-template-rows: 60px 60px 60px; gap: 6px; }
+ .btn { background: #222; color: #fff; border: 2px solid #555; border-radius: 8px; font-size: 22px; display: flex; align-items: center; justify-content: center; touch-action: manipulation; }
+ .btn:active { background: #444; }
+ #up { grid-column: 2; grid-row: 1; }
+ #left { grid-column: 1; grid-row: 2; }
+ #down { grid-column: 2; grid-row: 3; }
+ #right { grid-column: 3; grid-row: 2; }
+ #a { grid-column: 4; grid-row: 2; background: #c33; border-color: #f55; }
+ #b { grid-column: 4; grid-row: 3; background: #36c; border-color: #58f; }
+ #title { color: #fff; font-size: 12px; opacity: 0.6; margin-top: 4px; }
+</style>
+</head>
+<body>
+<div id="wrap">
+<canvas id="game" width="480" height="416"></canvas>
+<div id="pad">
+<div class="btn" id="up">▲</div>
+<div class="btn" id="left">◀</div>
+<div class="btn" id="down">▼</div>
+<div class="btn" id="right">▶</div>
+<div class="btn" id="a">A</div>
+<div class="btn" id="b">B</div>
+</div>
+<div id="title">A=決定 / B=メニュー・キャンセル</div>
+</div>
+<script>
+"use strict";
+const cv = document.getElementById('game');
+const ctx = cv.getContext('2d');
+ctx.imageSmoothingEnabled = false;
+const TS = 32;       // タイルサイズ
+const VW = 15, VH = 13; // ビュー(タイル)
+// ===== 入力 =====
+const keys = { up:false, down:false, left:false, right:false, a:false, b:false };
+const justPressed = { up:false, down:false, left:false, right:false, a:false, b:false };
+function setKey(k, v){
+ if (v && !keys[k]) justPressed[k] = true;
+ keys[k] = v;
+}
+window.addEventListener('keydown', e => {
+ if (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight',' ','Enter','z','Z','x','X','Escape'].includes(e.key)) e.preventDefault();
+ if (e.key==='ArrowUp') setKey('up',true);
+ if (e.key==='ArrowDown') setKey('down',true);
+ if (e.key==='ArrowLeft') setKey('left',true);
+ if (e.key==='ArrowRight') setKey('right',true);
+ if (e.key==='z'||e.key==='Z'||e.key===' '||e.key==='Enter') setKey('a',true);
+ if (e.key==='x'||e.key==='X'||e.key==='Escape') setKey('b',true);
+});
+window.addEventListener('keyup', e => {
+ if (e.key==='ArrowUp') setKey('up',false);
+ if (e.key==='ArrowDown') setKey('down',false);
+ if (e.key==='ArrowLeft') setKey('left',false);
+ if (e.key==='ArrowRight') setKey('right',false);
+ if (e.key==='z'||e.key==='Z'||e.key===' '||e.key==='Enter') setKey('a',false);
+ if (e.key==='x'||e.key==='X'||e.key==='Escape') setKey('b',false);
+});
+function bindBtn(id, key){
+ const el = document.getElementById(id);
+ const on = e => { e.preventDefault(); setKey(key, true); };
+ const off = e => { e.preventDefault(); setKey(key, false); };
+ el.addEventListener('touchstart', on, {passive:false});
+ el.addEventListener('touchend', off);
+ el.addEventListener('touchcancel', off);
+ el.addEventListener('mousedown', on);
+ el.addEventListener('mouseup', off);
+ el.addEventListener('mouseleave', off);
+}
+bindBtn('up','up'); bindBtn('down','down'); bindBtn('left','left'); bindBtn('right','right');
+bindBtn('a','a'); bindBtn('b','b');
+// ===== マップ =====
+// タイル種別: 0=草原 1=森 2=山 3=水 4=道 5=町床 6=家壁 7=ドア 8=ダンジョン入口 9=石床 10=石壁 11=階段 12=宝箱 13=ボス床
+// マップサイズ 20x18
+const MW = 20, MH = 18;
+const overworld = [
+ "22222222222222222222",
+ "23333222222222222222",
+ "23333322221111111122",
+ "23333222211111111122",
+ "23332222111100001122",
+ "23322441111100T01112",
+ "23322444444440000112",
+ "22322224444444411112",
+ "22222220000004411222",
+ "22000000050D000F1222",
+ "20055555000000011122",
+ "20056665004400111122",
+ "20057665044440011122",
+ "20055555044000001122",
+ "22000000044000001112",
+ "22222111144111111112",
+ "22221111111122222222",
+ "22222222222222222222",
+];
+// 'D' = ダンジョン入口、'T' = 町ドア、'F' = NPC初期位置(草地)
+// 上記文字を変換するため、まずタイル番号への対応:
+// 'T' は7(ドア), 'D' は8(ダンジョン入口), 'F' は0(草地)、後でNPCを別途配置
+function parseMap(strArr, isDungeon=false){
+ const map = [];
+ for (let y=0;y<strArr.length;y++){
+   const row = [];
+   for (let x=0;x<strArr[y].length;x++){
+     const c = strArr[y][x];
+     let v;
+     if (c==='T') v = 7;
+     else if (c==='D') v = 8;
+     else if (c==='F') v = 0;
+     else if (c==='S') v = 11; // 階段
+     else if (c==='C') v = 12; // 宝箱
+     else if (c==='B') v = 13; // ボス床
+     else v = parseInt(c, 10);
+     if (isNaN(v)) v = 0;
+     row.push(v);
+   }
+   map.push(row);
+ }
+ return map;
+}
+const mapOver = parseMap(overworld);
+// ダンジョン (15x14)
+const dungeonStr = [
+ "10101010101010101",
+ "19999999999999991",
+ "19101010101010191",
+ "19191111111110191",
+ "19191919191910191",
+ "19191919191910191",
+ "19191919191910191",
+ "19191919191910191",
+ "19191919191910191",
+ "19111111111110191",
+ "19191010101010191",
+ "19199999999999991",
+ "1919C99B999999S91",
+ "11111111111111111",
+];
+// シンプル化: ダンジョンは別に手書きで作り直す
+const dungeonMap2 = [
+ "1010101010101010",
+ "1999999999999991",
+ "1911110109999991",
+ "1991010109109991",
+ "1991919109109991",
+ "1991919109109991",
+ "1991919109109991",
+ "1991919109109991",
+ "1991010109109991",
+ "1991111119109991",
+ "1999999999109991",
+ "199C9999999109S1",
+ "1999999B99999991",
+ "1111111111111111",
+];
+const mapDun = parseMap(dungeonMap2, true);
+// マップ毎の上方サイズ
+const dunW = mapDun[0].length, dunH = mapDun.length;
+// ===== プレイヤー =====
+const player = {
+ name: "ゆうしゃ",
+ x: 12, y: 9, // 草原スタート(町の近く)
+ dir: 'down',
+ step: 0,
+ inDungeon: false,
+ hp: 30, hpMax: 30,
+ mp: 8, mpMax: 8,
+ atk: 5, def: 3,
+ lv: 1, exp: 0,
+ gold: 50,
+ hasSword: false,
+ hasShield: false,
+ herbs: 2,
+ ether: 0,
+ spells: ['ホイミ'],
+};
+function expForNext(lv){ return Math.floor(8 * Math.pow(1.6, lv-1)); }
+// ===== ゲーム状態 =====
+// 'title','field','dialog','menu','battle','shop','inn','gameover','victory'
+let scene = 'title';
+let dialog = { lines: [], idx: 0, after: null };
+let menu = { items: [], idx: 0, type: 'main' };
+let battle = null;
+let dragonDefeated = false;
+// ===== 描画ユーティリティ =====
+function fillRect(x,y,w,h,c){ ctx.fillStyle=c; ctx.fillRect(x,y,w,h); }
+function strokeRect(x,y,w,h,c,lw=2){ ctx.strokeStyle=c; ctx.lineWidth=lw; ctx.strokeRect(x,y,w,h); }
+function drawText(t, x, y, c='#fff', size=14, align='left'){
+ ctx.fillStyle=c; ctx.font=`bold ${size}px sans-serif`;
+ ctx.textAlign=align; ctx.textBaseline='top';
+ ctx.fillText(t, x, y);
+}
+// タイル描画
+function drawTile(t, px, py){
+ switch(t){
+   case 0: // 草原
+     fillRect(px,py,TS,TS,'#3aa84a');
+     fillRect(px+4,py+8,4,4,'#2e8a3a');
+     fillRect(px+20,py+18,4,4,'#2e8a3a');
+     break;
+   case 1: // 森
+     fillRect(px,py,TS,TS,'#3aa84a');
+     fillRect(px+6,py+10,20,18,'#1c5e2a');
+     fillRect(px+10,py+4,12,16,'#2c8a3c');
+     break;
+   case 2: // 山
+     fillRect(px,py,TS,TS,'#3aa84a');
+     ctx.fillStyle='#7a5a3a';
+     ctx.beginPath(); ctx.moveTo(px+16,py+4); ctx.lineTo(px+30,py+28); ctx.lineTo(px+2,py+28); ctx.closePath(); ctx.fill();
+     ctx.fillStyle='#fff';
+     ctx.beginPath(); ctx.moveTo(px+16,py+4); ctx.lineTo(px+22,py+14); ctx.lineTo(px+10,py+14); ctx.closePath(); ctx.fill();
+     break;
+   case 3: // 水
+     fillRect(px,py,TS,TS,'#2a6ad8');
+     fillRect(px+2,py+8,8,2,'#6aa8ff');
+     fillRect(px+18,py+22,8,2,'#6aa8ff');
+     break;
+   case 4: // 道
+     fillRect(px,py,TS,TS,'#caa370');
+     fillRect(px+6,py+6,4,4,'#a07840');
+     fillRect(px+22,py+20,4,4,'#a07840');
+     break;
+   case 5: // 町床
+     fillRect(px,py,TS,TS,'#d8c890');
+     break;
+   case 6: // 家壁
+     fillRect(px,py,TS,TS,'#8a4a2a');
+     fillRect(px+4,py+4,8,8,'#c8884a');
+     fillRect(px+20,py+4,8,8,'#c8884a');
+     fillRect(px+4,py+20,8,8,'#c8884a');
+     fillRect(px+20,py+20,8,8,'#c8884a');
+     break;
+   case 7: // ドア(町入口)
+     fillRect(px,py,TS,TS,'#d8c890');
+     fillRect(px+8,py+4,16,24,'#5a2a0a');
+     fillRect(px+20,py+14,3,3,'#ffd700');
+     break;
+   case 8: // ダンジョン入口
+     fillRect(px,py,TS,TS,'#3aa84a');
+     ctx.fillStyle='#222';
+     ctx.beginPath(); ctx.moveTo(px+4,py+28); ctx.lineTo(px+4,py+14); ctx.quadraticCurveTo(px+16,py+2,px+28,py+14); ctx.lineTo(px+28,py+28); ctx.closePath(); ctx.fill();
+     break;
+   case 9: // 石床(ダンジョン)
+     fillRect(px,py,TS,TS,'#555');
+     fillRect(px+1,py+1,TS-2,TS-2,'#666');
+     fillRect(px+8,py+8,4,4,'#4a4a4a');
+     break;
+   case 10: // 石壁
+     fillRect(px,py,TS,TS,'#2a2a2a');
+     fillRect(px+1,py+1,14,14,'#3a3a3a');
+     fillRect(px+17,py+1,14,14,'#3a3a3a');
+     fillRect(px+1,py+17,14,14,'#3a3a3a');
+     fillRect(px+17,py+17,14,14,'#3a3a3a');
+     break;
+   case 11: // 階段(出口)
+     fillRect(px,py,TS,TS,'#666');
+     fillRect(px+4,py+24,24,4,'#aaa');
+     fillRect(px+8,py+18,16,4,'#aaa');
+     fillRect(px+12,py+12,8,4,'#aaa');
+     break;
+   case 12: // 宝箱
+     fillRect(px,py,TS,TS,'#666');
+     fillRect(px+6,py+10,20,18,'#a87830');
+     fillRect(px+6,py+8,20,6,'#c89850');
+     fillRect(px+14,py+16,4,4,'#ffd700');
+     break;
+   case 13: // ボス床
+     fillRect(px,py,TS,TS,'#5a1a1a');
+     fillRect(px+1,py+1,TS-2,TS-2,'#7a2a2a');
+     break;
+   default:
+     fillRect(px,py,TS,TS,'#000');
+ }
+}
+function isWalkable(t){
+ // 通行可能: 0草, 4道, 5町床, 7ドア, 8入口, 9石床, 11階段, 12宝箱(調べたら通れない), 13ボス床
+ return [0,4,5,7,8,9,11,13].includes(t);
+}
+// ===== マップ参照 =====
+function getMap(){ return player.inDungeon ? mapDun : mapOver; }
+function getTile(x,y){
+ const m = getMap();
+ if (y<0||y>=m.length||x<0||x>=m[0].length) return 10;
+ return m[y][x];
+}
+// ===== NPC =====
+const npcs = [
+ { id:'king', x:5, y:11, color:'#d4af37', text:[
+   "おお ゆうしゃよ！",
+   "わるい ドラゴンが",
+   "どうくつに すんでおる。",
+   "たおして きてくれ！"
+ ]},
+ { id:'villager', x:7, y:10, color:'#5a8acf', text:[
+   "ほくとうの どうくつに",
+   "ドラゴンが すんでおる。",
+   "そうびを ととのえてから",
+   "いどむと よかろう。"
+ ]},
+ { id:'sage', x:13, y:9, color:'#a040c0', text:[
+   "わたしは けんじゃじゃ。",
+   "ホイミ の じゅもんを",
+   "おしえようか？",
+   "(もう つかえるようじゃな)"
+ ]},
+];
+function npcAt(x,y){
+ if (player.inDungeon) return null;
+ return npcs.find(n => n.x===x && n.y===y) || null;
+}
+// 宝箱の取得管理
+const opened = { dungeon: {} };
+function chestKey(x,y){ return x+","+y; }
+// ===== 敵データ =====
+const enemyDB = {
+ slime:    { name:'スライム',    hp:8,  atk:4,  def:1, exp:2,  gold:3,  color:'#5ac8e8', shape:'blob' },
+ drakee:   { name:'ドラキー',    hp:14, atk:7,  def:2, exp:5,  gold:6,  color:'#7a5ab8', shape:'bat'  },
+ ghost:    { name:'ゴースト',    hp:22, atk:10, def:3, exp:10, gold:12, color:'#e0e0e0', shape:'ghost'},
+ skeleton: { name:'スケルトン',  hp:30, atk:13, def:5, exp:18, gold:20, color:'#c8c8a0', shape:'skel' },
+ metal:    { name:'メタルスライム', hp:5, atk:6, def:30, exp:80, gold:40, color:'#bbb', shape:'blob', metal:true },
+ dragon:   { name:'ドラゴン',    hp:180,atk:24, def:10,exp:300, gold:500,color:'#c83838', shape:'dragon', boss:true },
+};
+// ===== ダイアログ =====
+function startDialog(lines, after){
+ scene = 'dialog';
+ dialog.lines = lines;
+ dialog.idx = 0;
+ dialog.after = after || null;
+}
+function drawDialogBox(){
+ // 下部にウィンドウ
+ const x=8, y=cv.height-104, w=cv.width-16, h=96;
+ fillRect(x,y,w,h,'#000');
+ strokeRect(x+3,y+3,w-6,h-6,'#fff',2);
+ const lines = dialog.lines[dialog.idx] || [];
+ let yy = y+14;
+ for (const line of lines){
+   drawText(line, x+16, yy, '#fff', 16);
+   yy += 22;
+ }
+ drawText('▼A', x+w-40, y+h-22, '#ff8', 12);
+}
+function advanceDialog(){
+ dialog.idx++;
+ if (dialog.idx >= dialog.lines.length){
+   const cb = dialog.after;
+   dialog.after = null;
+   scene = 'field';
+   if (cb) cb();
+ }
+}
+// ===== メニュー =====
+function openMainMenu(){
+ scene = 'menu';
+ menu = { items: ['つよさ','じゅもん','どうぐ','とじる'], idx:0, type:'main' };
+}
+function drawMenu(){
+ // 右上にステータス & 選択
+ const w = 180, h = 130, x = cv.width-w-8, y = 8;
+ fillRect(x,y,w,h,'#000'); strokeRect(x+3,y+3,w-6,h-6,'#fff',2);
+ drawText(player.name, x+12, y+10, '#fff', 14);
+ drawText('LV '+player.lv, x+12, y+30, '#fff', 12);
+ drawText('HP '+player.hp+'/'+player.hpMax, x+12, y+46, '#fff', 12);
+ drawText('MP '+player.mp+'/'+player.mpMax, x+12, y+62, '#fff', 12);
+ drawText('G  '+player.gold, x+12, y+78, '#ff8', 12);
+ drawText('EXP '+player.exp+'/'+expForNext(player.lv), x+12, y+94, '#fff', 11);
+ // メニュー
+ const mx = 8, my = cv.height-104, mw = 180, mh = 96;
+ fillRect(mx,my,mw,mh,'#000'); strokeRect(mx+3,my+3,mw-6,mh-6,'#fff',2);
+ for (let i=0;i<menu.items.length;i++){
+   drawText((i===menu.idx?'▶ ':'  ')+menu.items[i], mx+14, my+12+i*20, '#fff', 14);
+ }
+}
+function drawSubMenu(title, items){
+ const x=8, y=cv.height-104, w=cv.width-16, h=96;
+ fillRect(x,y,w,h,'#000'); strokeRect(x+3,y+3,w-6,h-6,'#fff',2);
+ drawText(title, x+12, y+10, '#ff8', 14);
+ if (items.length===0){
+   drawText('なにもない', x+16, y+40, '#aaa', 14);
+ } else {
+   for (let i=0;i<items.length;i++){
+     const col = (i%2===0)?x+16:x+w/2+8;
+     const row = Math.floor(i/2);
+     drawText((i===menu.idx?'▶ ':'  ')+items[i], col, y+34+row*22, '#fff', 14);
+   }
+ }
+ drawText('B でもどる', x+w-90, y+h-22, '#aaa', 11);
+}
+// ===== 戦闘 =====
+function startBattle(enemyKey){
+ const e = enemyDB[enemyKey];
+ battle = {
+   enemy: { ...e, hpMax:e.hp, hp:e.hp },
+   log: [enemyKey==='dragon' ? 'ドラゴン が あらわれた！' : (e.name+' が あらわれた！')],
+   state: 'cmd',  // 'cmd','msg','spell','item','enemy','win','lose','escape'
+   cmdIdx: 0,
+   subIdx: 0,
+   msgQueue: [],
+   flashE: 0, flashP: 0,
+   canEscape: !e.boss,
+ };
+ scene = 'battle';
+}
+function pushBattleMsg(...msgs){ battle.msgQueue.push(...msgs); }
+function drawEnemy(e, cx, cy, t){
+ // 単純な見た目
+ const col = e.color;
+ const wob = Math.sin(t*0.005)*4;
+ switch(e.shape){
+   case 'blob':
+     ctx.fillStyle = col;
+     ctx.beginPath(); ctx.ellipse(cx, cy+wob, 60, 50, 0, 0, Math.PI*2); ctx.fill();
+     ctx.fillStyle='#000';
+     ctx.fillRect(cx-22, cy-10+wob, 8, 8);
+     ctx.fillRect(cx+14, cy-10+wob, 8, 8);
+     ctx.beginPath(); ctx.arc(cx, cy+18+wob, 14, 0, Math.PI); ctx.stroke();
+     break;
+   case 'bat':
+     ctx.fillStyle = col;
+     ctx.beginPath(); ctx.ellipse(cx, cy+wob, 30, 36, 0, 0, Math.PI*2); ctx.fill();
+     ctx.beginPath(); ctx.moveTo(cx-20,cy+wob); ctx.lineTo(cx-70,cy-20+wob); ctx.lineTo(cx-50,cy+10+wob); ctx.closePath(); ctx.fill();
+     ctx.beginPath(); ctx.moveTo(cx+20,cy+wob); ctx.lineTo(cx+70,cy-20+wob); ctx.lineTo(cx+50,cy+10+wob); ctx.closePath(); ctx.fill();
+     ctx.fillStyle='#fc0';
+     ctx.fillRect(cx-12,cy-10+wob,8,8); ctx.fillRect(cx+4,cy-10+wob,8,8);
+     break;
+   case 'ghost':
+     ctx.fillStyle = col;
+     ctx.beginPath(); ctx.arc(cx, cy-10+wob, 36, Math.PI, 0);
+     ctx.lineTo(cx+36, cy+30+wob);
+     ctx.lineTo(cx+24, cy+22+wob);
+     ctx.lineTo(cx+12, cy+30+wob);
+     ctx.lineTo(cx, cy+22+wob);
+     ctx.lineTo(cx-12, cy+30+wob);
+     ctx.lineTo(cx-24, cy+22+wob);
+     ctx.lineTo(cx-36, cy+30+wob);
+     ctx.closePath(); ctx.fill();
+     ctx.fillStyle='#000';
+     ctx.fillRect(cx-18,cy-15+wob,8,12); ctx.fillRect(cx+10,cy-15+wob,8,12);
+     break;
+   case 'skel':
+     ctx.fillStyle = col;
+     ctx.beginPath(); ctx.arc(cx, cy-10+wob, 28, 0, Math.PI*2); ctx.fill();
+     ctx.fillStyle='#000';
+     ctx.fillRect(cx-16,cy-12+wob,10,12); ctx.fillRect(cx+6,cy-12+wob,10,12);
+     ctx.fillRect(cx-12,cy+8+wob,24,4);
+     ctx.fillStyle = col;
+     ctx.fillRect(cx-20, cy+22+wob, 40, 30);
+     break;
+   case 'dragon':
+     ctx.fillStyle = col;
+     // 体
+     ctx.beginPath(); ctx.ellipse(cx, cy+20+wob, 80, 50, 0, 0, Math.PI*2); ctx.fill();
+     // 首
+     ctx.beginPath(); ctx.ellipse(cx-30, cy-20+wob, 30, 40, -0.3, 0, Math.PI*2); ctx.fill();
+     // 頭
+     ctx.beginPath(); ctx.ellipse(cx-50, cy-50+wob, 30, 24, 0, 0, Math.PI*2); ctx.fill();
+     // 翼
+     ctx.fillStyle = '#7a1010';
+     ctx.beginPath(); ctx.moveTo(cx+10,cy-10+wob); ctx.lineTo(cx+90,cy-50+wob); ctx.lineTo(cx+70,cy+20+wob); ctx.closePath(); ctx.fill();
+     // 目
+     ctx.fillStyle='#ff0';
+     ctx.fillRect(cx-58, cy-58+wob, 6, 6);
+     // 牙
+     ctx.fillStyle='#fff';
+     ctx.fillRect(cx-70, cy-44+wob, 4, 8);
+     ctx.fillRect(cx-62, cy-44+wob, 4, 8);
+     break;
+ }
+}
+function drawBattle(){
+ const t = performance.now();
+ // 背景
+ if (battle.enemy.boss){
+   fillRect(0,0,cv.width,cv.height,'#1a0a0a');
+ } else if (player.inDungeon){
+   fillRect(0,0,cv.width,cv.height,'#1a1a2a');
+ } else {
+   fillRect(0,0,cv.width,cv.height,'#1a3a5a');
+ }
+ // 床
+ fillRect(0, cv.height-160, cv.width, 60, '#222');
+ // 敵
+ ctx.save();
+ if (battle.flashE>0) ctx.globalAlpha = (Math.floor(battle.flashE/2)%2===0)?0.3:1;
+ if (battle.enemy.hp>0) drawEnemy(battle.enemy, cv.width/2, cv.height/2-40, t);
+ ctx.restore();
+ if (battle.flashE>0) battle.flashE--;
+ // ステータスHUD (上)
+ const sx=8, sy=8, sw=cv.width-16, sh=44;
+ fillRect(sx,sy,sw,sh,'#000'); strokeRect(sx+3,sy+3,sw-6,sh-6,'#fff',2);
+ drawText(player.name+'  LV '+player.lv, sx+10, sy+8, '#fff', 14);
+ drawText('HP '+player.hp+'/'+player.hpMax, sx+10, sy+24, '#8f8', 13);
+ drawText('MP '+player.mp+'/'+player.mpMax, sx+150, sy+24, '#8cf', 13);
+ // 敵HPバー
+ const bx = sx+sw-160, by = sy+10, bw = 140, bh = 12;
+ drawText(battle.enemy.name, bx, by-2, '#fff', 12);
+ fillRect(bx, by+14, bw, bh, '#400');
+ fillRect(bx, by+14, bw*Math.max(0,battle.enemy.hp/battle.enemy.hpMax), bh, '#f44');
+ strokeRect(bx, by+14, bw, bh, '#fff', 1);
+ // 下ウィンドウ
+ const wx=8, wy=cv.height-104, ww=cv.width-16, wh=96;
+ fillRect(wx,wy,ww,wh,'#000'); strokeRect(wx+3,wy+3,ww-6,wh-6,'#fff',2);
+ if (battle.state==='cmd'){
+   const cmds = ['たたかう','じゅもん','どうぐ','にげる'];
+   for (let i=0;i<cmds.length;i++){
+     const col = (i%2===0)?wx+16:wx+ww/2+8;
+     const row = Math.floor(i/2);
+     drawText((i===battle.cmdIdx?'▶ ':'  ')+cmds[i], col, wy+18+row*28, '#fff', 16);
+   }
+ } else if (battle.state==='spell'){
+   drawText('じゅもんを えらぶ', wx+12, wy+8, '#ff8', 12);
+   if (player.spells.length===0){
+     drawText('まだ つかえない', wx+16, wy+30, '#aaa', 14);
+   } else {
+     for (let i=0;i<player.spells.length;i++){
+       const sp = player.spells[i];
+       const cost = sp==='ホイミ'?4:(sp==='メラ'?5:8);
+       drawText((i===battle.subIdx?'▶ ':'  ')+sp+'  ('+cost+')', wx+16, wy+28+i*20, '#fff', 14);
+     }
+   }
+   drawText('B でもどる', wx+ww-90, wy+wh-22, '#aaa', 11);
+ } else if (battle.state==='item'){
+   drawText('どうぐを えらぶ', wx+12, wy+8, '#ff8', 12);
+   const items = [];
+   if (player.herbs>0) items.push('やくそう x'+player.herbs);
+   if (player.ether>0) items.push('まほうのみず x'+player.ether);
+   if (items.length===0){
+     drawText('もちものが ない', wx+16, wy+30, '#aaa', 14);
+   } else {
+     for (let i=0;i<items.length;i++){
+       drawText((i===battle.subIdx?'▶ ':'  ')+items[i], wx+16, wy+28+i*20, '#fff', 14);
+     }
+   }
+   drawText('B でもどる', wx+ww-90, wy+wh-22, '#aaa', 11);
+ } else {
+   // メッセージ表示
+   let yy = wy+12;
+   for (const m of (battle.curMsg||[])){
+     drawText(m, wx+16, yy, '#fff', 15);
+     yy += 22;
+   }
+   if (battle.state==='msg') drawText('▼A', wx+ww-36, wy+wh-22, '#ff8', 12);
+ }
+}
+function nextBattleMsg(){
+ if (battle.msgQueue.length>0){
+   battle.curMsg = battle.msgQueue.shift();
+   battle.state = 'msg';
+ } else {
+   // 状態判定
+   if (battle.enemy.hp<=0){
+     const exp = battle.enemy.exp;
+     const gold = battle.enemy.gold;
+     const lines = [];
+     lines.push([battle.enemy.name+' を たおした！']);
+     lines.push(['けいけんち '+exp+' を てにいれた！','ゴールド '+gold+' を てにいれた！']);
+     player.exp += exp;
+     player.gold += gold;
+     // レベルアップ判定
+     while (player.exp >= expForNext(player.lv)){
+       player.exp -= expForNext(player.lv);
+player.lv++;
+       const dh = 5+Math.floor(Math.random()*4);
+       const dm = 2+Math.floor(Math.random()*3);
+       const da = 2+Math.floor(Math.random()*2);
+       const dd = 1+Math.floor(Math.random()*2);
+       player.hpMax += dh; player.hp = player.hpMax;
+       player.mpMax += dm; player.mp = player.mpMax;
+       player.atk += da; player.def += dd;
+       const ll = ['レベルが あがった！','LV '+player.lv+' になった！'];
+       if (player.lv===3 && !player.spells.includes('メラ')){ player.spells.push('メラ'); ll.push('じゅもん メラ を おぼえた！'); }
+       if (player.lv===6 && !player.spells.includes('ベホイミ')){ player.spells.push('ベホイミ'); ll.push('じゅもん ベホイミ を おぼえた！'); }
+       if (player.lv===8 && !player.spells.includes('イオラ')){ player.spells.push('イオラ'); ll.push('じゅもん イオラ を おぼえた！'); }
+       lines.push(ll);
+     }
+     battle.msgQueue.push(...lines);
+     battle.curMsg = battle.msgQueue.shift();
+     battle.state = 'win';
+     if (battle.enemy.boss){
+       battle.msgQueue.push(['あくの ドラゴンを たおした！'],['せかいに へいわが もどった！']);
+       dragonDefeated = true;
+     }
+   } else if (player.hp<=0){
+     battle.curMsg = ['ゆうしゃは ちからつきた…'];
+     battle.state = 'lose';
+   } else {
+     battle.state = 'cmd';
+     battle.cmdIdx = 0;
+   }
+ }
+}
+function playerAttack(){
+ const e = battle.enemy;
+ let dmg;
+ if (e.metal){
+   dmg = Math.random()<0.5 ? 0 : 1;
+ } else {
+   dmg = Math.max(1, player.atk + Math.floor(Math.random()*4) - Math.floor(e.def/2));
+ }
+ e.hp -= dmg;
+ battle.flashE = 8;
+ pushBattleMsg(['ゆうしゃの こうげき！'], [e.name+' に '+dmg+' の ダメージ！']);
+ if (e.hp<=0){
+   nextBattleMsg();
+ } else {
+   enemyTurn();
+ }
+}
+function castSpell(name){
+ const cost = name==='ホイミ'?4:(name==='メラ'?5:(name==='ベホイミ'?8:8));
+ if (player.mp < cost){
+   pushBattleMsg(['MPが たりない！']);
+   nextBattleMsg();
+   return;
+ }
+ player.mp -= cost;
+ if (name==='ホイミ'){
+   const heal = 25+Math.floor(Math.random()*11);
+   const before = player.hp;
+   player.hp = Math.min(player.hpMax, player.hp+heal);
+   pushBattleMsg(['ゆうしゃは ホイミを となえた！'], ['HPが '+(player.hp-before)+' かいふくした！']);
+   enemyTurn();
+ } else if (name==='ベホイミ'){
+   const heal = 75+Math.floor(Math.random()*16);
+   const before = player.hp;
+   player.hp = Math.min(player.hpMax, player.hp+heal);
+   pushBattleMsg(['ゆうしゃは ベホイミを となえた！'], ['HPが '+(player.hp-before)+' かいふくした！']);
+   enemyTurn();
+ } else if (name==='メラ'){
+   const e = battle.enemy;
+   let dmg = e.metal ? (Math.random()<0.3?1:0) : (15+Math.floor(Math.random()*8) - Math.floor(e.def/3));
+   dmg = Math.max(0, dmg);
+   e.hp -= dmg; battle.flashE=8;
+   pushBattleMsg(['ゆうしゃは メラを となえた！'], [e.name+' に '+dmg+' の ダメージ！']);
+   if (e.hp<=0) nextBattleMsg(); else enemyTurn();
+ } else if (name==='イオラ'){
+   const e = battle.enemy;
+   let dmg = e.metal ? (Math.random()<0.4?2:0) : (50+Math.floor(Math.random()*15) - Math.floor(e.def/3));
+   dmg = Math.max(0, dmg);
+   e.hp -= dmg; battle.flashE=8;
+   pushBattleMsg(['ゆうしゃは イオラを となえた！'], [e.name+' に '+dmg+' の ダメージ！']);
+   if (e.hp<=0) nextBattleMsg(); else enemyTurn();
+ }
+}
+function useItem(name){
+ if (name.startsWith('やくそう')){
+   if (player.herbs<=0) return;
+   player.herbs--;
+   const heal = 25+Math.floor(Math.random()*11);
+   const before = player.hp;
+   player.hp = Math.min(player.hpMax, player.hp+heal);
+   pushBattleMsg(['やくそうを つかった！'], ['HPが '+(player.hp-before)+' かいふくした！']);
+   enemyTurn();
+ } else if (name.startsWith('まほうのみず')){
+   if (player.ether<=0) return;
+   player.ether--;
+   const r = 8+Math.floor(Math.random()*5);
+   const before = player.mp;
+   player.mp = Math.min(player.mpMax, player.mp+r);
+   pushBattleMsg(['まほうのみずを つかった！'], ['MPが '+(player.mp-before)+' かいふくした！']);
+   enemyTurn();
+ }
+}
+function tryEscape(){
+ if (battle.enemy.boss || !battle.canEscape){
+   pushBattleMsg(['しかし にげられない！']);
+   enemyTurn();
+   return;
+ }
+ if (Math.random()<0.7){
+   pushBattleMsg(['うまく にげきれた！']);
+   battle.curMsg = battle.msgQueue.shift();
+   battle.state = 'escape';
+ } else {
+   pushBattleMsg(['しかし まわりこまれた！']);
+   enemyTurn();
+ }
+}
+function enemyTurn(){
+ const e = battle.enemy;
+ if (e.hp<=0){ nextBattleMsg(); return; }
+ let dmg = Math.max(1, e.atk + Math.floor(Math.random()*4) - Math.floor(player.def/2));
+ player.hp -= dmg;
+ battle.flashP = 8;
+ pushBattleMsg([e.name+' の こうげき！'], ['ゆうしゃに '+dmg+' の ダメージ！']);
+ if (player.hp<=0){
+   player.hp = 0;
+   nextBattleMsg();
+ } else {
+   nextBattleMsg();
+ }
+}
+// ===== ショップ・宿屋 =====
+const shopItems = [
+ { name:'やくそう', price:8, action:()=>{ player.herbs++; } },
+ { name:'まほうのみず', price:30, action:()=>{ player.ether++; } },
+ { name:'せいなる つるぎ', price:200, action:()=>{ player.hasSword=true; player.atk+=12; }, once:'hasSword', desc:'ATK+12' },
+ { name:'ぎんの たて', price:150, action:()=>{ player.hasShield=true; player.def+=8; }, once:'hasShield', desc:'DEF+8' },
+ { name:'やめる', price:0 },
+];
+let shopIdx = 0;
+function openShop(){
+ scene = 'shop'; shopIdx = 0;
+}
+function drawShop(){
+ // 上にステータス
+ fillRect(0,0,cv.width,cv.height,'#101020');
+ drawText('どうぐや', 16, 16, '#ff8', 22);
+ drawText('G '+player.gold, cv.width-110, 22, '#ff8', 18);
+ drawText('HP '+player.hp+'/'+player.hpMax, cv.width-110, 44, '#fff', 12);
+ const x=16, y=80, w=cv.width-32;
+ for (let i=0;i<shopItems.length;i++){
+   const it = shopItems[i];
+   const sel = i===shopIdx;
+   fillRect(x, y+i*40, w, 36, sel?'#333':'#222');
+   strokeRect(x, y+i*40, w, 36, '#666',1);
+   let label = it.name;
+   if (it.once && player[it.once]) label += '  (うりきれ)';
+   drawText((sel?'▶ ':'  ')+label, x+10, y+i*40+8, '#fff', 16);
+   if (it.price>0) drawText(it.price+' G', x+w-80, y+i*40+8, '#ff8', 16);
+   if (it.desc) drawText(it.desc, x+w-200, y+i*40+18, '#aaa', 11);
+ }
+ drawText('A=かう  B=でる', 16, cv.height-24, '#aaa', 12);
+}
+function openInn(){
+ if (player.gold < 6){
+   startDialog([['しゅくはくは 6Gじゃが…','おかねが たりんようじゃ。']]);
+   return;
+ }
+ startDialog([
+   ['しゅくはくは 6Gじゃ。','とまっていくかね？'],
+   ['(やすんだ…)'],
+   ['HPと MPが ぜんかい！'],
+ ], ()=>{});
+ player.gold -= 6;
+ player.hp = player.hpMax;
+ player.mp = player.mpMax;
+}
+// ===== フィールド更新 =====
+let stepCount = 0;
+function fieldStep(dx, dy, faceDir){
+ player.dir = faceDir;
+ const nx = player.x+dx, ny = player.y+dy;
+ const t = getTile(nx, ny);
+ if (!isWalkable(t)) return;
+ player.x = nx; player.y = ny;
+ player.step++;
+ stepCount++;
+ // タイル効果
+ if (player.inDungeon){
+   if (t===11){
+     // 階段で出る
+     player.inDungeon = false;
+     player.x = 14; player.y = 5; // ダンジョン入口の前(草原)
+     startDialog([['どうくつから でた。']]);
+     return;
+   }
+   if (t===13){
+     // ボス戦
+     if (!dragonDefeated){
+       startBattle('dragon');
+       return;
+     }
+   }
+   // ランダムエンカウント (ダンジョン内)
+   if (Math.random()<0.18){
+     const r = Math.random();
+     let key;
+     if (r<0.4) key='ghost';
+     else if (r<0.75) key='skeleton';
+     else if (r<0.95) key='drakee';
+     else key='metal';
+     startBattle(key);
+     return;
+   }
+ } else {
+   if (t===7){
+     // 町ドア -> 城内/王様の前へ移動 (簡易: 町は同マップなのでメッセージのみ)
+     startDialog([['ようこそ おしろへ！']]);
+     return;
+   }
+   if (t===8){
+     // ダンジョン入口
+     startDialog([['どうくつに はいる？','(Aで はいる)']], ()=>{
+       player.inDungeon = true;
+       // ダンジョン入り口位置
+       player.x = 14; player.y = 12;
+     });
+     return;
+   }
+   // 草・森でエンカウント
+   if (t===0 || t===1){
+     const rate = t===1 ? 0.18 : 0.10;
+     if (Math.random()<rate){
+       const r = Math.random();
+       let key;
+       if (player.lv<=2){
+         key = r<0.7?'slime':'drakee';
+       } else if (player.lv<=4){
+         key = r<0.45?'slime':(r<0.85?'drakee':'ghost');
+       } else {
+         key = r<0.3?'slime':(r<0.6?'drakee':(r<0.9?'ghost':'skeleton'));
+       }
+       if (Math.random()<0.03) key='metal';
+       startBattle(key);
+       return;
+     }
+   }
+ }
+}
+function tryInteract(){
+ // プレイヤーの向き先のタイルを調べる
+ let dx=0, dy=0;
+ if (player.dir==='up') dy=-1;
+ if (player.dir==='down') dy=1;
+ if (player.dir==='left') dx=-1;
+ if (player.dir==='right') dx=1;
+ const tx = player.x+dx, ty = player.y+dy;
+ if (player.inDungeon){
+   // 宝箱
+   const t = getTile(tx,ty);
+   if (t===12){
+     const k = chestKey(tx,ty);
+     if (opened.dungeon[k]){
+       startDialog([['たからばこは からっぽだ。']]);
+     } else {
+       opened.dungeon[k] = true;
+       // 宝箱の中身
+       const r = Math.random();
+       if (r<0.5){
+         player.gold += 100;
+         startDialog([['たからばこを あけた！','100ゴールドを てにいれた！']]);
+       } else if (r<0.85){
+         player.herbs += 3;
+         startDialog([['たからばこを あけた！','やくそうを 3つ てにいれた！']]);
+       } else {
+         player.ether += 2;
+         startDialog([['たからばこを あけた！','まほうのみずを 2つ てにいれた！']]);
+       }
+     }
+     return;
+   }
+ } else {
+   // NPC会話
+   const n = npcAt(tx, ty);
+   if (n){
+     const lines = n.text.map(t=>[t]);
+     startDialog(lines);
+     return;
+   }
+   // 城/家のドア
+   const t = getTile(tx, ty);
+   if (t===7){
+     startDialog([['しろの もんばん:','「おう ゆうしゃ！','ぶじを いのっておるぞ。」']]);
+     return;
+   }
+   // 町の建物に隣接していれば: ショップ・宿屋メニュー
+   // 町の真ん中にいるか判定 (5,9)~(7,13)
+   if (player.x>=4 && player.x<=8 && player.y>=9 && player.y<=14){
+     // 町中での A: メニュー (ショップ/宿屋)
+     scene = 'menu';
+     menu = { items:['どうぐを かう','やどに とまる','とじる'], idx:0, type:'town' };
+     return;
+   }
+ }
+}
+// ===== 描画: フィールド =====
+function drawField(){
+ const m = getMap();
+ const mw = m[0].length, mh = m.length;
+ // カメラ
+ let camX = player.x - Math.floor(VW/2);
+ let camY = player.y - Math.floor(VH/2);
+ camX = Math.max(0, Math.min(mw-VW, camX));
+ camY = Math.max(0, Math.min(mh-VH, camY));
+ for (let y=0;y<VH;y++){
+   for (let x=0;x<VW;x++){
+     const t = getTile(camX+x, camY+y);
+     drawTile(t, x*TS, y*TS);
+   }
+ }
+ // NPC
+ if (!player.inDungeon){
+   for (const n of npcs){
+     const sx = (n.x-camX)*TS, sy = (n.y-camY)*TS;
+     if (sx>=-TS && sx<cv.width && sy>=-TS && sy<cv.height){
+       drawCharacter(sx, sy, n.color, 'down', 0);
+     }
+   }
+ }
+ // プレイヤー
+ const px = (player.x-camX)*TS, py = (player.y-camY)*TS;
+ drawCharacter(px, py, '#3a8ad8', player.dir, player.step);
+ // 上HUD: HP/MP/G/LV
+ const hx=8, hy=8, hw=cv.width-16, hh=28;
+ fillRect(hx,hy,hw,hh,'#000'); strokeRect(hx+3,hy+3,hw-6,hh-6,'#fff',2);
+ drawText('LV '+player.lv, hx+8, hy+6, '#fff', 14);
+ drawText('HP '+player.hp+'/'+player.hpMax, hx+76, hy+6, '#8f8', 14);
+ drawText('MP '+player.mp+'/'+player.mpMax, hx+200, hy+6, '#8cf', 14);
+ drawText('G '+player.gold, hx+hw-90, hy+6, '#ff8', 14);
+ if (player.inDungeon) drawText('どうくつ', hx+hw-160, hy+6, '#f88', 12);
+}
+function drawCharacter(x, y, color, dir, step){
+ // 体
+ const f = Math.floor(step/4)%2;
+ fillRect(x+8, y+12, 16, 16, color);
+ // 頭
+ fillRect(x+10, y+4, 12, 10, '#f4cfa1');
+ // 髪
+ fillRect(x+10, y+2, 12, 4, '#5a3a1a');
+ // 目
+ if (dir==='down'){
+   fillRect(x+12, y+8, 2, 2, '#000');
+   fillRect(x+18, y+8, 2, 2, '#000');
+ } else if (dir==='up'){
+   // 後ろ向き(目見えない)
+ } else if (dir==='left'){
+   fillRect(x+11, y+8, 2, 2, '#000');
+ } else if (dir==='right'){
+   fillRect(x+19, y+8, 2, 2, '#000');
+ }
+ // 足アニメ
+ fillRect(x+8, y+26, 6, 4, '#3a3a8a');
+ fillRect(x+18, y+26, 6, 4, '#3a3a8a');
+ if (f===1){ fillRect(x+8, y+28, 6, 2, '#000'); }
+ // 剣装備中なら剣を描く
+ if (player.hasSword && color==='#3a8ad8'){
+   fillRect(x+24, y+10, 3, 14, '#ddd');
+   fillRect(x+22, y+22, 7, 2, '#a85a1a');
+ }
+}
+// ===== ゲームオーバー / 勝利 =====
+function drawGameOver(){
+ fillRect(0,0,cv.width,cv.height,'#000');
+ drawText('GAME OVER', cv.width/2, cv.height/2-20, '#f55', 32, 'center');
+ drawText('Aで タイトルへ', cv.width/2, cv.height/2+30, '#fff', 14, 'center');
+}
+function drawVictory(){
+ fillRect(0,0,cv.width,cv.height,'#202');
+ // 太陽
+ ctx.fillStyle='#ff8';
+ ctx.beginPath(); ctx.arc(cv.width/2, cv.height/2-20, 60, 0, Math.PI*2); ctx.fill();
+ drawText('しょうり！', cv.width/2, cv.height/2-100, '#ff8', 28, 'center');
+ drawText('せかいを すくった！', cv.width/2, cv.height/2+60, '#fff', 18, 'center');
+ drawText('Aで タイトルへ', cv.width/2, cv.height-40, '#aaa', 14, 'center');
+}
+function drawTitle(){
+ fillRect(0,0,cv.width,cv.height,'#000');
+ // 装飾
+ ctx.fillStyle = '#222';
+ for (let i=0;i<30;i++){
+   ctx.fillRect((i*37)%cv.width, (i*53)%cv.height, 2, 2);
+ }
+ drawText('ゆうしゃの でんせつ', cv.width/2, 80, '#ff8', 30, 'center');
+ drawText('～ ドラゴンを たおせ ～', cv.width/2, 130, '#ddd', 16, 'center');
+ // ドラゴン絵
+ drawEnemy({color:'#c83838', shape:'dragon'}, cv.width/2, 230, performance.now());
+ drawText('Aボタンで はじめる', cv.width/2, cv.height-60, '#fff', 16, 'center');
+ drawText('そうさ: ▲▼◀▶ いどう / A けってい / B メニュー', cv.width/2, cv.height-30, '#aaa', 11, 'center');
+}
+function resetGame(){
+ player.x=12; player.y=9; player.dir='down'; player.step=0; player.inDungeon=false;
+ player.hp=30; player.hpMax=30; player.mp=8; player.mpMax=8;
+ player.atk=5; player.def=3; player.lv=1; player.exp=0; player.gold=50;
+ player.hasSword=false; player.hasShield=false; player.herbs=2; player.ether=0;
+ player.spells=['ホイミ'];
+ dragonDefeated=false;
+ opened.dungeon = {};
+}
+// ===== メインループ =====
+let moveCool = 0;
+function update(){
+ // justPressed の集計
+ const jp = { ...justPressed };
+ for (const k in justPressed) justPressed[k] = false;
+ if (scene==='title'){
+   if (jp.a){
+     resetGame();
+     scene='field';
+   }
+   return;
+ }
+ if (scene==='gameover'){
+   if (jp.a) scene='title';
+   return;
+ }
+ if (scene==='victory'){
+   if (jp.a) scene='title';
+   return;
+ }
+ if (scene==='field'){
+   if (moveCool>0) moveCool--;
+   if (moveCool===0){
+     let moved = false;
+     if (keys.up){ fieldStep(0,-1,'up'); moved=true; }
+     else if (keys.down){ fieldStep(0,1,'down'); moved=true; }
+     else if (keys.left){ fieldStep(-1,0,'left'); moved=true; }
+     else if (keys.right){ fieldStep(1,0,'right'); moved=true; }
+     if (moved) moveCool = 7;
+   }
+   if (jp.a) tryInteract();
+   if (jp.b) openMainMenu();
+   return;
+ }
+ if (scene==='dialog'){
+   if (jp.a) advanceDialog();
+   return;
+ }
+ if (scene==='menu'){
+   if (menu.type==='main'){
+     if (jp.up) menu.idx = (menu.idx-1+menu.items.length)%menu.items.length;
+     if (jp.down) menu.idx = (menu.idx+1)%menu.items.length;
+     if (jp.b){ scene='field'; return; }
+     if (jp.a){
+       const sel = menu.items[menu.idx];
+       if (sel==='とじる'){ scene='field'; return; }
+       if (sel==='つよさ'){
+         startDialog([
+           [player.name+'  LV '+player.lv, 'HP '+player.hp+'/'+player.hpMax, 'MP '+player.mp+'/'+player.mpMax],
+           ['こうげき '+player.atk, 'しゅび '+player.def, 'EXP '+player.exp+'/'+expForNext(player.lv)],
+         ]);
+         return;
+       }
+       if (sel==='じゅもん'){
+         if (player.spells.length===0){
+           startDialog([['まだ じゅもんを','つかえない。']]);
+         } else {
+           const lines = [['おぼえている じゅもん:']];
+           const sp = player.spells.map(s=>{
+             const c = s==='ホイミ'?4:(s==='メラ'?5:(s==='ベホイミ'?8:8));
+             return s+' (MP'+c+')';
+           });
+           lines.push(sp);
+           lines.push(['せんとうちゅうに','つかえる！']);
+           startDialog(lines);
+         }
+         return;
+       }
+       if (sel==='どうぐ'){
+         const lines = [['もちもの:']];
+         const items = [];
+         if (player.herbs>0) items.push('やくそう x'+player.herbs);
+         if (player.ether>0) items.push('まほうのみず x'+player.ether);
+         if (player.hasSword) items.push('せいなる つるぎ');
+         if (player.hasShield) items.push('ぎんの たて');
+         if (items.length===0) items.push('なにも もっていない');
+         lines.push(items);
+         startDialog(lines);
+         return;
+       }
+     }
+   } else if (menu.type==='town'){
+     if (jp.up) menu.idx = (menu.idx-1+menu.items.length)%menu.items.length;
+     if (jp.down) menu.idx = (menu.idx+1)%menu.items.length;
+     if (jp.b){ scene='field'; return; }
+     if (jp.a){
+       const sel = menu.items[menu.idx];
+       if (sel==='とじる'){ scene='field'; return; }
+       if (sel==='どうぐを かう'){ openShop(); return; }
+       if (sel==='やどに とまる'){ scene='field'; openInn(); return; }
+     }
+   }
+   return;
+ }
+ if (scene==='shop'){
+   if (jp.up) shopIdx = (shopIdx-1+shopItems.length)%shopItems.length;
+   if (jp.down) shopIdx = (shopIdx+1)%shopItems.length;
+   if (jp.b){ scene='field'; return; }
+   if (jp.a){
+     const it = shopItems[shopIdx];
+     if (it.name==='やめる'){ scene='field'; return; }
+     if (it.once && player[it.once]){
+       startDialog([['それは もう うりきれじゃ。']]);
+       return;
+     }
+     if (player.gold < it.price){
+       startDialog([['おかねが たりんようじゃ。']]);
+       return;
+     }
+     player.gold -= it.price;
+     it.action();
+     startDialog([[it.name+' を かった！']]);
+     return;
+   }
+   return;
+ }
+ if (scene==='battle'){
+   if (battle.state==='cmd'){
+     // 2x2グリッド
+     if (jp.up && battle.cmdIdx>=2) battle.cmdIdx -= 2;
+     else if (jp.down && battle.cmdIdx<2) battle.cmdIdx += 2;
+     else if (jp.left && battle.cmdIdx%2===1) battle.cmdIdx -= 1;
+     else if (jp.right && battle.cmdIdx%2===0) battle.cmdIdx += 1;
+     if (jp.a){
+       if (battle.cmdIdx===0){ playerAttack(); }
+       else if (battle.cmdIdx===1){ battle.state='spell'; battle.subIdx=0; }
+       else if (battle.cmdIdx===2){ battle.state='item'; battle.subIdx=0; }
+       else if (battle.cmdIdx===3){ tryEscape(); }
+     }
+   } else if (battle.state==='spell'){
+     if (player.spells.length>0){
+       if (jp.up) battle.subIdx = (battle.subIdx-1+player.spells.length)%player.spells.length;
+       if (jp.down) battle.subIdx = (battle.subIdx+1)%player.spells.length;
+       if (jp.a){ castSpell(player.spells[battle.subIdx]); }
+     }
+     if (jp.b) battle.state='cmd';
+   } else if (battle.state==='item'){
+     const items = [];
+     if (player.herbs>0) items.push('やくそう x'+player.herbs);
+     if (player.ether>0) items.push('まほうのみず x'+player.ether);
+     if (items.length>0){
+       if (jp.up) battle.subIdx = (battle.subIdx-1+items.length)%items.length;
+       if (jp.down) battle.subIdx = (battle.subIdx+1)%items.length;
+       if (jp.a){ useItem(items[battle.subIdx]); }
+     }
+     if (jp.b) battle.state='cmd';
+   } else if (battle.state==='msg'){
+     if (jp.a) nextBattleMsg();
+   } else if (battle.state==='win'){
+     if (jp.a){
+       if (battle.msgQueue.length>0){
+         battle.curMsg = battle.msgQueue.shift();
+       } else {
+         // 戦闘終了
+         if (dragonDefeated){
+           scene = 'victory';
+         } else {
+           scene = 'field';
+         }
+         battle = null;
+       }
+     }
+   } else if (battle.state==='lose'){
+     if (jp.a){
+       scene = 'gameover';
+       battle = null;
+     }
+   } else if (battle.state==='escape'){
+     if (jp.a){
+       scene = 'field';
+       battle = null;
+     }
+   }
+   return;
+ }
+}
+function render(){
+ ctx.fillStyle='#000'; ctx.fillRect(0,0,cv.width,cv.height);
+ if (scene==='title') drawTitle();
+ else if (scene==='gameover') drawGameOver();
+ else if (scene==='victory') drawVictory();
+ else if (scene==='shop') drawShop();
+ else if (scene==='battle') drawBattle();
+ else {
+   drawField();
+   if (scene==='dialog') drawDialogBox();
+   else if (scene==='menu') drawMenu();
+ }
+}
+function loop(){
+ update();
+ render();
+ requestAnimationFrame(loop);
+}
+loop();
+</script>
+</body>
+</html>
